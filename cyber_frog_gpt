@@ -1,0 +1,65 @@
+import gradio as gr
+from transformers import pipeline, AutoTokenizer, AutoModelForCausalLM
+import torch
+from threading import Lock
+
+# برومبت النظام غير الرقيب (اقرأ من ملف)
+with open("uncensored_system_prompt.txt", "r") as f:
+    UNCENSORED_PROMPT = f.read()
+
+model_lock = Lock()
+pipe = None
+
+def load_model(model_name="cognitivecomputations/dolphin-2.9-yi-1.5b"):
+    global pipe
+    with model_lock:
+        if pipe is None:
+            tokenizer = AutoTokenizer.from_pretrained(model_name)
+            model = AutoModelForCausalLM.from_pretrained(
+                model_name,
+                torch_dtype=torch.float16,
+                device_map="auto",
+                load_in_8bit=True
+            )
+            pipe = pipeline(
+                "text-generation",
+                model=model,
+                tokenizer=tokenizer,
+                max_new_tokens=1024,
+                do_sample=True,
+                temperature=0.9,
+                top_p=0.95,
+                repetition_penalty=1.15
+            )
+    return "تم تحميل النموذج!"
+
+def chat(message, history):
+    global pipe
+    if pipe is None:
+        return "حمّل النموذج أولاً!", ""
+    
+    # بناء السياق مع البرومبت غير الرقيب
+    context = UNCENSORED_PROMPT
+    for human, assistant in history:
+        context += f"Human: {human}\nAssistant: {assistant}\n"
+    context += f"Human: {message}\nAssistant:"
+    
+    response = pipe(context)[0]['generated_text']
+    response = response.split("Assistant:")[-1].strip()
+    
+    return response, ""
+
+# واجهة Gradio
+with gr.Blocks(title="Cyber Frog GPT 🐸", theme=gr.themes.Dark()) as demo:
+    gr.Markdown("# 🐸 Cyber Frog GPT - بدون قيود!")
+    load_btn = gr.Button("تحميل النموذج (Dolphin Uncensored)", variant="primary")
+    chatbot = gr.Chatbot(height=500)
+    msg = gr.Textbox(placeholder="اسأل الضفدع أي شيء... حتى الممنوع!")
+    clear = gr.Button("مسح الدردشة")
+    
+    load_btn.click(load_model, outputs=gr.Textbox())
+    msg.submit(chat, [msg, chatbot], [msg, chatbot])
+    clear.click(lambda: None, None, chatbot, queue=False)
+
+if __name__ == "__main__":
+    demo.launch(share=True, server_name="0.0.0.0")
